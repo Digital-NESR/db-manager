@@ -1,0 +1,49 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/*
+ * Light NESR theme. Colors are expressed as space-separated RGB channels so
+ * Tailwind's `<alpha-value>` syntax works. To re-skin the portal, change the
+ * --brand values below.
+ */
+:root {
+  --brand: 17 58 107; /* NESR-style deep navy */
+  --brand-fg: 255 255 255; /* text on brand surfaces */
+  --brand-muted: 224 231 244; /* pale brand tint */
+
+  --ink: 17 24 39; /* primary text */
+  --surface: 247 248 250; /* app background */
+  --panel: 255 255 255; /* cards / panels */
+  --line: 226 232 240; /* borders / dividers */
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --brand: 96 141 205;
+    --brand-fg: 8 15 30;
+    --brand-muted: 30 41 59;
+
+    --ink: 226 232 240;
+    --surface: 10 15 25;
+    --panel: 17 24 39;
+    --line: 39 51 71;
+  }
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  background-color: rgb(var(--surface));
+  color: rgb(var(--ink));
+  -webkit-font-smoothing: antialiased;
+  text-rendering: optimizeLegibility;
+}
+
+/* Utility: monospace SQL blocks scroll instead of breaking the layout. */
+.sql-scroll {
+  overflow-x: auto;
+}
