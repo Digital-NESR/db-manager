@@ -6,6 +6,9 @@ import type { Config } from "tailwindcss";
  */
 const config: Config = {
   content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}"],
+  // Fixed to light mode: `dark:` variants only apply under a `.dark` class,
+  // which is never added, so the OS dark preference is ignored.
+  darkMode: "class",
   theme: {
     extend: {
       colors: {
