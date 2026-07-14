@@ -269,6 +269,20 @@ export async function getAccessMatrix(): Promise<AccessMatrix> {
   return { databases, rows };
 }
 
+/** Tables (+ owners) in a database, excluding system schemas. */
+export async function listTableOwners(database: string): Promise<TableOwner[]> {
+  assertIdentifier(database, "database");
+  return withDbConnection(database, async (client) => {
+    const r = await client.query<TableOwner>(
+      `SELECT schemaname, tablename, tableowner
+         FROM pg_tables
+        WHERE schemaname NOT IN ('pg_catalog', 'information_schema')
+        ORDER BY schemaname, tablename`
+    );
+    return r.rows;
+  });
+}
+
 export async function getSchemaExport(database: string): Promise<SchemaExport> {
   assertIdentifier(database, "database");
   return withDbConnection(database, async (client) => {
