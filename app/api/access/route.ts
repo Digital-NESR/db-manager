@@ -5,12 +5,15 @@ import { executeStatements, toPreview, type PlannedStatement } from "@/lib/state
 import {
   buildGrantStatements,
   buildRevokeStatements,
+  buildTeamGrantStatements,
+  buildTeamRevokeStatements,
   roleExists,
   databaseExists,
   type AccessPreset,
   type OwnerModel,
 } from "@/lib/access";
 import { InvalidIdentifierError } from "@/lib/sql-safety";
+import { UserError } from "@/lib/errors";
 
 export const runtime = "nodejs";
 
@@ -23,15 +26,21 @@ interface Body {
   mode?: "plan" | "execute";
 }
 
-const PRESETS: AccessPreset[] = ["read-only", "read-write", "full-owner"];
+const PRESETS: AccessPreset[] = [
+  "read-only",
+  "read-write",
+  "full-owner",
+  "developer-team",
+];
 
 function auditAction(body: Body): string {
   if (body.action === "revoke") return "revoke_access";
   if (body.preset === "full-owner") return `grant_full_owner_${body.ownerModel ?? "A"}`;
+  if (body.preset === "developer-team") return "grant_developer_team";
   return `grant_${body.preset}`;
 }
 
-function buildWarnings(statements: PlannedStatement[], body: Body): string[] {
+function baseWarnings(statements: PlannedStatement[], body: Body): string[] {
   const warnings: string[] = [];
   const isolationDbs = statements
     .filter((s) => s.note?.startsWith("Auto-isolation"))
@@ -60,7 +69,7 @@ function buildWarnings(statements: PlannedStatement[], body: Body): string[] {
   }
   if (body.action === "revoke") {
     warnings.push(
-      `This removes ${body.role}'s privileges and CONNECT on ${body.database}. This is destructive.`
+      `This removes ${body.role}'s access on ${body.database} (privileges, CONNECT, and team membership). This is destructive.`
     );
   }
   return warnings;
@@ -91,15 +100,30 @@ export async function POST(req: NextRequest) {
     if (!(await databaseExists(database)))
       return badRequest(`Database "${database}" does not exist.`);
 
-    const statements =
-      action === "grant"
-        ? await buildGrantStatements({
-            role,
-            database,
-            preset: body.preset as AccessPreset,
-            ownerModel: body.ownerModel,
-          })
-        : await buildRevokeStatements(role, database);
+    let statements: PlannedStatement[];
+    let extraWarnings: string[] = [];
+
+    if (action === "grant") {
+      if (body.preset === "developer-team") {
+        const plan = await buildTeamGrantStatements(role, database);
+        statements = plan.statements;
+        extraWarnings = plan.warnings;
+      } else {
+        statements = await buildGrantStatements({
+          role,
+          database,
+          preset: body.preset as AccessPreset,
+          ownerModel: body.ownerModel,
+        });
+      }
+    } else {
+      // Revoke everything: privilege grants AND team-group membership.
+      const [team, priv] = await Promise.all([
+        buildTeamRevokeStatements(role, database),
+        buildRevokeStatements(role, database),
+      ]);
+      statements = [...team, ...priv];
+    }
 
     const destructiveCount = statements.filter((s) => s.destructive).length;
 
@@ -108,7 +132,7 @@ export async function POST(req: NextRequest) {
         plan: {
           statements: toPreview(statements),
           destructiveCount,
-          warnings: buildWarnings(statements, body),
+          warnings: [...baseWarnings(statements, body), ...extraWarnings],
           action,
         },
       });
@@ -127,7 +151,9 @@ export async function POST(req: NextRequest) {
       results: outcome.results,
     });
   } catch (err) {
-    if (err instanceof InvalidIdentifierError) return badRequest(err.message);
+    if (err instanceof InvalidIdentifierError || err instanceof UserError) {
+      return badRequest(err.message);
+    }
     return serverError(err);
   }
 }

@@ -9,13 +9,15 @@ import { postJson } from "@/lib/client-api";
 import type { ActionResponse, PlanView } from "@/lib/types";
 
 type Action = "grant" | "revoke";
-type Preset = "read-only" | "read-write" | "full-owner";
+type Preset = "read-only" | "read-write" | "full-owner" | "developer-team";
 type OwnerModel = "A" | "B";
 
 const PRESET_INFO: Record<Preset, string> = {
   "read-only": "CONNECT + USAGE on schema public + SELECT on all tables (and future tables).",
   "read-write":
     "Read-only plus INSERT/UPDATE/DELETE on tables and USAGE/SELECT on sequences (and future objects).",
+  "developer-team":
+    "Shared team: a per-DB group role owns the schema + all existing tables and the user joins it, so every member can read/write AND alter/drop every table and create new ones. First use converts the database (reassigns existing objects to the team); adding more users is instant. The database owner is unchanged.",
   "full-owner": "Grants ownership of the database and schema. Choose an ownership model below.",
 };
 
@@ -40,6 +42,9 @@ export function ManageAccessForm({
   const [plan, setPlan] = useState<PlanView | null>(null);
   const [dialogOpen, setDialogOpen] = useState(false);
   const [result, setResult] = useState<ActionResponse | null>(null);
+  // Snapshot of the exact params the previewed plan was built from, so confirm
+  // executes what was shown even if the form changes behind the dialog.
+  const [pendingBody, setPendingBody] = useState<Record<string, unknown> | null>(null);
 
   const ready = role && database;
 
@@ -61,6 +66,7 @@ export function ManageAccessForm({
     const res = await postJson("/api/access", payload("plan"));
     setBusy(false);
     if (res.ok && res.plan) {
+      setPendingBody(payload("execute"));
       setPlan(res.plan);
       setDialogOpen(true);
     } else {
@@ -69,10 +75,12 @@ export function ManageAccessForm({
   }
 
   async function onConfirm() {
+    if (!pendingBody) return;
     setDialogBusy(true);
-    const res = await postJson("/api/access", payload("execute"));
+    const res = await postJson("/api/access", pendingBody);
     setDialogBusy(false);
     setDialogOpen(false);
+    setPendingBody(null);
     setResult(res);
     router.refresh();
   }
@@ -146,6 +154,7 @@ export function ManageAccessForm({
             >
               <option value="read-only">Read-only</option>
               <option value="read-write">Read-write</option>
+              <option value="developer-team">Developer (team)</option>
               <option value="full-owner">Full-owner</option>
             </select>
             <p className="mt-1 text-xs text-ink/50">{PRESET_INFO[preset]}</p>
@@ -201,7 +210,10 @@ export function ManageAccessForm({
         plan={plan}
         busy={dialogBusy}
         onConfirm={onConfirm}
-        onCancel={() => setDialogOpen(false)}
+        onCancel={() => {
+          setDialogOpen(false);
+          setPendingBody(null);
+        }}
       />
 
       <ResultPanel result={result} />
