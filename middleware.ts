@@ -22,6 +22,7 @@ export const config = {
   // themselves), Next internals, and static assets.
   matcher: [
     "/dashboard/:path*",
+    "/access-matrix/:path*",
     "/create-role/:path*",
     "/manage-access/:path*",
     "/databases/:path*",

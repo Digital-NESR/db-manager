@@ -5,6 +5,7 @@ import { usePathname } from "next/navigation";
 
 const NAV = [
   { href: "/dashboard", label: "Dashboard", hint: "Who has access to what" },
+  { href: "/access-matrix", label: "Access Matrix", hint: "Users × databases" },
   { href: "/create-role", label: "Create Role", hint: "Add a login user" },
   { href: "/manage-access", label: "Manage Access", hint: "Grant / revoke" },
   { href: "/databases", label: "Databases", hint: "Create a database" },

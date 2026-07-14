@@ -186,6 +186,89 @@ export interface SchemaExport {
   constraints: ConstraintRow[];
 }
 
+/* ------------------------------------------------------------------ */
+/* Access matrix — which login users can reach which databases         */
+/* ------------------------------------------------------------------ */
+
+export type AccessLevel = "owner" | "team" | "connect" | "none";
+
+export interface AccessMatrixRow {
+  role: string;
+  /** database name -> access level */
+  access: Record<string, AccessLevel>;
+  /** number of databases this user can reach (level !== none) */
+  count: number;
+}
+
+export interface AccessMatrix {
+  databases: string[];
+  rows: AccessMatrixRow[];
+}
+
+/**
+ * Build a login-user × database access matrix at the cluster level. For each
+ * pair it reports the strongest relationship:
+ *   owner   — the user is (or is a member of) the database owner
+ *   team    — the user is a member of the database's "<db>_team" group
+ *   connect — the user otherwise holds CONNECT (directly or inherited)
+ *   none    — no access
+ * has_database_privilege / pg_has_role both account for role membership, so
+ * access granted via group roles is reflected correctly.
+ */
+export async function getAccessMatrix(): Promise<AccessMatrix> {
+  const raw = await query<{
+    role: string;
+    db: string;
+    can_connect: boolean;
+    is_owner: boolean;
+    is_team: boolean;
+  }>(
+    `SELECT r.rolname AS role,
+            d.datname AS db,
+            has_database_privilege(r.oid, d.oid, 'CONNECT') AS can_connect,
+            pg_has_role(r.oid, d.datdba, 'USAGE') AS is_owner,
+            EXISTS (
+              SELECT 1 FROM pg_roles g
+               WHERE g.rolname = d.datname || '_team'
+                 AND pg_has_role(r.oid, g.oid, 'USAGE')
+            ) AS is_team
+       FROM pg_roles r
+       CROSS JOIN pg_database d
+      WHERE r.rolcanlogin = true
+        AND d.datistemplate = false
+      ORDER BY r.rolname, d.datname`
+  );
+
+  const dbSet = new Set<string>();
+  const rowMap = new Map<string, Record<string, AccessLevel>>();
+  for (const x of raw) {
+    dbSet.add(x.db);
+    let acc = rowMap.get(x.role);
+    if (!acc) {
+      acc = {};
+      rowMap.set(x.role, acc);
+    }
+    acc[x.db] = x.is_owner
+      ? "owner"
+      : x.is_team
+        ? "team"
+        : x.can_connect
+          ? "connect"
+          : "none";
+  }
+
+  const databases = [...dbSet].sort((a, b) => a.localeCompare(b));
+  const rows: AccessMatrixRow[] = [...rowMap.entries()]
+    .map(([role, access]) => ({
+      role,
+      access,
+      count: Object.values(access).filter((l) => l !== "none").length,
+    }))
+    .sort((a, b) => a.role.localeCompare(b.role));
+
+  return { databases, rows };
+}
+
 export async function getSchemaExport(database: string): Promise<SchemaExport> {
   assertIdentifier(database, "database");
   return withDbConnection(database, async (client) => {
