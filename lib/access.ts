@@ -27,6 +27,16 @@ export type OwnerModel = "A" | "B";
  * Object names come from the catalog (safe); the two role names are validated
  * identifiers embedded as SQL string literals and re-quoted as identifiers by
  * format('%I', ...) at execution time.
+ *
+ * Robustness:
+ *  - Column-owned sequences (SERIAL / IDENTITY / ALTER SEQUENCE OWNED BY) are
+ *    SKIPPED: PostgreSQL forbids changing their owner directly ("cannot change
+ *    owner of sequence ... because it is required by table ...") and instead
+ *    reassigns them automatically when their owning table's owner changes.
+ *  - Each ALTER runs in its own sub-block: a genuine permission failure
+ *    (insufficient_privilege) is re-raised so the operation stops loudly, but
+ *    any other "can't reassign this object" case (e.g. extension-owned) is
+ *    skipped with a WARNING so one odd object can't abort the whole conversion.
  */
 function reassignLocalObjectsSql(sourceRole: string, targetRole: string): string {
   const src = quoteLiteral(assertIdentifier(sourceRole, "role"));
@@ -39,7 +49,8 @@ DECLARE
 BEGIN
   IF v_src IS NULL THEN RETURN; END IF;
 
-  -- Tables, partitioned tables, sequences, views, matviews, foreign tables
+  -- Tables, partitioned tables, standalone sequences, views, matviews, foreign tables.
+  -- Column-owned sequences are excluded; their owner follows their table.
   FOR r IN
     SELECT c.relkind AS kind, n.nspname AS ns, c.relname AS nm
       FROM pg_class c
@@ -47,16 +58,32 @@ BEGIN
      WHERE c.relowner = v_src
        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
        AND c.relkind IN ('r', 'p', 'S', 'v', 'm', 'f')
+       AND NOT (
+         c.relkind = 'S'
+         AND EXISTS (
+           SELECT 1 FROM pg_depend dep
+            WHERE dep.classid = 'pg_class'::regclass
+              AND dep.objid = c.oid
+              AND dep.refclassid = 'pg_class'::regclass
+              AND dep.refobjsubid > 0
+              AND dep.deptype IN ('a', 'i')
+         )
+       )
   LOOP
-    EXECUTE format(
-      'ALTER %s %I.%I OWNER TO %I',
-      CASE r.kind
-        WHEN 'S' THEN 'SEQUENCE'
-        WHEN 'v' THEN 'VIEW'
-        WHEN 'm' THEN 'MATERIALIZED VIEW'
-        WHEN 'f' THEN 'FOREIGN TABLE'
-        ELSE 'TABLE'
-      END, r.ns, r.nm, v_dst);
+    BEGIN
+      EXECUTE format(
+        'ALTER %s %I.%I OWNER TO %I',
+        CASE r.kind
+          WHEN 'S' THEN 'SEQUENCE'
+          WHEN 'v' THEN 'VIEW'
+          WHEN 'm' THEN 'MATERIALIZED VIEW'
+          WHEN 'f' THEN 'FOREIGN TABLE'
+          ELSE 'TABLE'
+        END, r.ns, r.nm, v_dst);
+    EXCEPTION
+      WHEN insufficient_privilege THEN RAISE;
+      WHEN OTHERS THEN RAISE WARNING 'skipped relation %.% (%): %', r.ns, r.nm, r.kind, SQLERRM;
+    END;
   END LOOP;
 
   -- Schemas
@@ -66,7 +93,12 @@ BEGIN
      WHERE nspowner = v_src
        AND nspname NOT IN ('pg_catalog', 'information_schema')
   LOOP
-    EXECUTE format('ALTER SCHEMA %I OWNER TO %I', r.nm, v_dst);
+    BEGIN
+      EXECUTE format('ALTER SCHEMA %I OWNER TO %I', r.nm, v_dst);
+    EXCEPTION
+      WHEN insufficient_privilege THEN RAISE;
+      WHEN OTHERS THEN RAISE WARNING 'skipped schema %: %', r.nm, SQLERRM;
+    END;
   END LOOP;
 
   -- Routines (functions and procedures)
@@ -77,7 +109,12 @@ BEGIN
      WHERE p.proowner = v_src
        AND n.nspname NOT IN ('pg_catalog', 'information_schema')
   LOOP
-    EXECUTE format('ALTER ROUTINE %s OWNER TO %I', r.sig, v_dst);
+    BEGIN
+      EXECUTE format('ALTER ROUTINE %s OWNER TO %I', r.sig, v_dst);
+    EXCEPTION
+      WHEN insufficient_privilege THEN RAISE;
+      WHEN OTHERS THEN RAISE WARNING 'skipped routine %: %', r.sig, SQLERRM;
+    END;
   END LOOP;
 
   -- Domains and standalone types (excludes array types and table row-types)
@@ -93,9 +130,14 @@ BEGIN
                SELECT 1 FROM pg_class c WHERE c.oid = t.typrelid AND c.relkind = 'c'))
        )
   LOOP
-    EXECUTE format(
-      'ALTER %s %s OWNER TO %I',
-      CASE WHEN r.kind = 'd' THEN 'DOMAIN' ELSE 'TYPE' END, r.typ, v_dst);
+    BEGIN
+      EXECUTE format(
+        'ALTER %s %s OWNER TO %I',
+        CASE WHEN r.kind = 'd' THEN 'DOMAIN' ELSE 'TYPE' END, r.typ, v_dst);
+    EXCEPTION
+      WHEN insufficient_privilege THEN RAISE;
+      WHEN OTHERS THEN RAISE WARNING 'skipped type %: %', r.typ, SQLERRM;
+    END;
   END LOOP;
 END
 $portal$;`;
